@@ -1,502 +1,416 @@
-# Ansible-Terraform-OS-Hardening-AWS
+# Ansible-Terraform-OS-Hardening (AWS)
 
-Automate OS hardening on AWS EC2 instances using Ansible and Terraform for production-grade security compliance.
+This repository demonstrates an end-to-end workflow for provisioning AWS EC2 Instances with Terraform and then applying OS hardening using Ansible. Instead of using an inventory plugin, we generate the Ansible inventory dynamically using a Jinja2 template based on Terraform outputs. The solution also details how SSH connections are securely established using key-based authentication while following best practices for secrets management.
 
-## Project Overview
+**Important:**
+- Never commit private keys (or any sensitive data) to version control.
+- Use environment-managed secrets and tools like `ssh-copy-id` to securely populate your remote EC2's authorized keys.
+- When running in CI/CD or automated environments, use a secrets manager or CI/CD secrets mechanism rather than storing keys in plain text.
 
-**Ansible-Terraform-OS-Hardening-AWS** integrates Infrastructure as Code (IaC) with configuration automation to enhance security compliance on AWS-managed EC2 instances. Terraform provisions the AWS infrastructure, and Ansible applies hardened OS configurations following industry security standards.
+## Table of Contents
 
-## Repository Structure
+- [Overview](#overview)
+- [Prerequisites](#prerequisites)
+- [Project Structure](#project-structure)
+- [Step 1: Provision AWS EC2 Instances with Terraform](#step-1-provision-aws-ec2-instances-with-terraform)
+- [Step 2: Generate Dynamic Inventory via Templating](#step-2-generate-dynamic-inventory-via-templating)
+- [Step 3: OS Hardening with Ansible](#step-3-os-hardening-with-ansible)
+- [SSH Connection Details in Ansible](#ssh-connection-details-in-ansible)
+- [Running the Workflow](#running-the-workflow)
+- [Best Practices](#best-practices)
+- [Additional Resources](#additional-resources)
 
-```
-.
-├── terraform/                 # Terraform configuration for AWS infrastructure
-│   ├── main.tf               # Main AWS resource definitions
-│   ├── variables.tf          # Input variables for AWS resources
-│   ├── outputs.tf            # Output values from Terraform
-│   └── terraform.tfvars      # Variable values (example)
-├── ansible/                  # Ansible playbooks and roles
-│   ├── playbook-os-hardening.yml
-│   ├── roles/                # Ansible roles for hardening
-│   └── group_vars/           # Group-level variable definitions
-├── inventory/                # Ansible inventory configuration
-│   └── aws_ec2.yml          # AWS EC2 dynamic inventory plugin
-├── docs/                     # Documentation and architecture diagrams
-└── README.md                 # This file
-```
+## Overview
 
-## Features
+This solution is divided into three major stages:
 
-- ✅ Automated provisioning of AWS EC2 instances using Terraform
-- ✅ Automated OS hardening applied via Ansible playbooks
-- ✅ Dynamic AWS EC2 inventory integration with Ansible
-- ✅ CIS benchmark compliance enforcement
-- ✅ SSH security configuration lockdown
-- ✅ Password policy enforcement
-- ✅ Service hardening and removal of unused services
-- ✅ Firewall and SELinux configuration
-- ✅ System audit and logging setup
-- ✅ Multi-environment support (dev, staging, production)
+1. **Provisioning AWS EC2 Instances with Terraform:**  
+   Terraform creates the required AWS resources (VPC, subnet, internet gateway, security group, elastic IP, and a Linux EC2 instance) and outputs the EC2 public IP address.
+
+2. **Dynamic Inventory Generation via Templating:**  
+   A Jinja2 template is used to generate an Ansible hosts file from a JSON file containing Terraform outputs. This file is later used by Ansible as its inventory.
+
+3. **OS Hardening with Ansible:**  
+   Ansible connects over SSH (using secure key-based authentication) and applies OS hardening measures (e.g., updating packages, disabling root SSH login).
 
 ## Prerequisites
 
-Before you begin, ensure you have the following installed and configured:
+- **Terraform:** Version 0.12+
+- **Ansible:** Version 2.9+
+- **Python & Jinja2:** Python should be installed, along with the Jinja2 package if you plan to use the Python templating script.
+- **AWS CLI (Optional):** For authentication and additional resource management.
+- **SSH Key Pairs:** Create your SSH key pair locally. DO NOT store the private key in GitHub. Instead, manage it securely with environment variables, an SSH agent, or secrets management in your CI/CD system.
 
-- **Terraform** v1.3 or higher
-  - Installation: [Terraform Installation Guide](https://learn.hashicorp.com/tutorials/terraform/install-cli)
-  
-- **Ansible** v2.10 or higher
-  - Installation: [Ansible Installation Guide](https://docs.ansible.com/ansible/latest/installation_guide/intro_installation.html)
-  
-- **AWS CLI** v2 configured with valid credentials
-  - Setup: [AWS CLI Configuration](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-quickstart.html)
-  
-- **SSH key pair** created in AWS for EC2 access
-  - Guide: [AWS Key Pairs Documentation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-key-pairs.html)
-  
-- **Python** 3.8 or higher (required for Ansible)
-  
-- **AWS IAM permissions** for EC2, VPC, and related services
+## Project Structure
 
-## Quick Start
+A suggested directory layout for this solution is:
 
-### Step 1: Clone the Repository
-
-```bash
-git clone https://github.com/AbhuSteyn/Ansible-Terraform-OS-Hardening.git
-cd Ansible-Terraform-OS-Hardening
+```
+project/
+├── terraform/
+│   ├── main.tf
+│   ├── outputs.tf
+│   └── variables.tf
+├── ansible/
+│   ├── playbooks/
+│   │   └── os_hardening.yml
+│   ├── inventories/
+│   │   ├── inventory_template.j2  # Jinja2 template for hosts file
+│   │   └── hosts                  # Generated static inventory file
+│   ├── vm_outputs.json             # (Will be created after terraform output)
+│   └── ansible.cfg
+├── scripts/
+│   └── generate_inventory.py      # Python helper for templating
+└── README.md
 ```
 
-### Step 2: Configure AWS Credentials
+## Step 1: Provision AWS EC2 Instances with Terraform
 
-Ensure your AWS credentials are configured:
+Terraform is used to provision your AWS EC2 instances and supporting resources. A simplified example is shown below.
 
-```bash
-aws configure
-```
-
-This will prompt for:
-- AWS Access Key ID
-- AWS Secret Access Key
-- Default region (e.g., us-east-1)
-- Default output format (json)
-
-### Step 3: Configure Terraform Variables
-
-Navigate to the terraform directory and update `variables.tf` with your AWS environment specifics:
-
-```bash
-cd terraform
-```
-
-Edit `variables.tf`:
+### Example `terraform/main.tf`:
 
 ```hcl
-variable "aws_region" {
-  description = "AWS region for resource deployment"
-  default     = "us-east-1"
+provider "aws" {
+  region = var.region
 }
 
-variable "instance_type" {
-  description = "EC2 instance type"
-  default     = "t3.micro"
-}
-
-variable "instance_count" {
-  description = "Number of EC2 instances to create"
-  default     = 2
-}
-
-variable "key_name" {
-  description = "AWS EC2 SSH key pair name"
-  default     = "my-aws-key"
-}
-
-variable "ami_owner" {
-  description = "AMI owner for Ubuntu images"
-  default     = "099720109477"  # Canonical
-}
-
-variable "ami_name" {
-  description = "AMI name pattern"
-  default     = "ubuntu/images/hvm-ssd/ubuntu-focal-20.04-amd64-server-*"
-}
-
-variable "environment" {
-  description = "Environment name (dev, staging, prod)"
-  default     = "dev"
-}
-```
-
-### Step 4: Initialize and Deploy Terraform
-
-```bash
-terraform init
-terraform plan
-terraform apply
-```
-
-Review the plan output and confirm by typing `yes` when prompted.
-
-**Output:** This will provision AWS EC2 instances with security groups and network configurations.
-
-### Step 5: Configure Ansible AWS EC2 Inventory
-
-Navigate to the inventory directory and verify the AWS EC2 plugin configuration:
-
-```bash
-cd ../inventory
-```
-
-Ensure `aws_ec2.yml` is configured correctly:
-
-```yaml
----
-plugin: aws_ec2
-regions:
-  - us-east-1
-  - us-west-2
-keyed_groups:
-  - prefix: tag
-    key: tags.Environment
-  - prefix: tag
-    key: tags.Name
-  - key: placement.region
-    prefix: aws_region
-filters:
-  instance-state-name: running
-  tag:Environment: dev
-compose:
-  ansible_host: public_ip_address
-```
-
-Test inventory connectivity:
-
-```bash
-ansible-inventory -i aws_ec2.yml --list
-```
-
-### Step 6: Run Ansible OS Hardening Playbook
-
-```bash
-cd ../ansible
-ansible-playbook -i ../inventory/aws_ec2.yml playbook-os-hardening.yml -u ubuntu
-```
-
-**Note:** The `-u ubuntu` flag specifies the default Ubuntu user for EC2 instances.
-
-### Step 7: Verify Hardening
-
-Connect to an EC2 instance and verify applied security controls:
-
-```bash
-# From inventory, get the instance IP
-ansible -i ../inventory/aws_ec2.yml all -m debug -a "var=ansible_host" | head -20
-
-# SSH into instance
-ssh -i /path/to/key.pem ubuntu@<instance-ip>
-
-# Verify hardening applied
-sudo cat /etc/ssh/sshd_config | grep PermitRootLogin
-sudo cat /etc/security/pwquality.conf
-sudo systemctl status auditd
-```
-
-## OS Hardening Playbook Details
-
-The Ansible playbook `playbook-os-hardening.yml` applies the following security controls:
-
-### Security Roles Applied
-
-#### 1. **CIS Benchmark Compliance**
-Implements CIS Linux Benchmark recommendations including:
-- Filesystem configuration
-- Kernel hardening parameters
-- Disable unnecessary services
-- Remove unnecessary packages
-
-#### 2. **SSH Hardening**
-```bash
-# Configuration applied:
-PermitRootLogin no
-PubkeyAuthentication yes
-PasswordAuthentication no
-X11Forwarding no
-MaxAuthTries 3
-MaxSessions 5
-```
-
-#### 3. **Password Policy Enforcement**
-```bash
-# Using PAM and pwquality:
-minlen=14
-dcredit=-1
-ucredit=-1
-ocredit=-1
-lcredit=-1
-difok=3
-```
-
-#### 4. **Service Hardening**
-- Disable unnecessary services (avahi, cups, iscsi, etc.)
-- Remove unnecessary packages
-- Configure service permissions
-
-#### 5. **Firewall Configuration**
-```bash
-# Configure UFW/iptables:
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow ssh
-```
-
-#### 6. **Audit and Logging**
-- Configure auditd rules
-- Enable system audit logging
-- Set up centralized log forwarding
-- Configure log rotation
-
-#### 7. **Kernel Hardening**
-```bash
-# Sysctl parameters:
-kernel.kptr_restrict = 2
-kernel.dmesg_restrict = 1
-net.ipv4.conf.all.send_redirects = 0
-net.ipv4.icmp_echo_ignore_broadcasts = 1
-```
-
-#### 8. **SELinux Configuration** (if applicable)
-- Set SELinux to enforcing mode
-- Configure SELinux policies
-- Monitor SELinux violations
-
-## Customization
-
-### Modify Terraform Configuration
-
-Edit `terraform/main.tf` to customize:
-- VPC and subnet IDs
-- Security group rules
-- Instance tags
-- Auto-scaling policies
-- Storage configurations
-
-Example:
-
-```hcl
-resource "aws_instance" "hardened" {
-  count           = var.instance_count
-  ami             = data.aws_ami.ubuntu.id
-  instance_type   = var.instance_type
-  key_name        = var.key_name
-  subnet_id       = aws_subnet.main.id
-  security_groups = [aws_security_group.hardened.id]
+resource "aws_vpc" "example" {
+  cidr_block           = "10.0.0.0/16"
+  enable_dns_hostnames = true
+  enable_dns_support   = true
 
   tags = {
-    Name        = "hardened-instance-${count.index + 1}"
-    Environment = var.environment
+    Name = "vpc-example"
+  }
+}
+
+resource "aws_subnet" "example" {
+  vpc_id                  = aws_vpc.example.id
+  cidr_block              = "10.0.1.0/24"
+  availability_zone       = "${var.region}a"
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name = "subnet-example"
+  }
+}
+
+resource "aws_internet_gateway" "example" {
+  vpc_id = aws_vpc.example.id
+
+  tags = {
+    Name = "igw-example"
+  }
+}
+
+resource "aws_route_table" "example" {
+  vpc_id = aws_vpc.example.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.example.id
+  }
+
+  tags = {
+    Name = "rt-example"
+  }
+}
+
+resource "aws_route_table_association" "example" {
+  subnet_id      = aws_subnet.example.id
+  route_table_id = aws_route_table.example.id
+}
+
+resource "aws_security_group" "example" {
+  name        = "sg-example"
+  description = "Security group for example EC2 instance"
+  vpc_id      = aws_vpc.example.id
+
+  ingress {
+    description = "SSH"
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "sg-example"
+  }
+}
+
+resource "aws_key_pair" "example" {
+  key_name   = "example-key"
+  public_key = file(var.public_key_path)
+}
+
+resource "aws_instance" "example" {
+  ami                    = var.ami_id
+  instance_type          = var.instance_type
+  key_name               = aws_key_pair.example.key_name
+  vpc_security_group_ids = [aws_security_group.example.id]
+  subnet_id              = aws_subnet.example.id
+
+  tags = {
+    Name = "ec2-example"
+  }
+}
+
+resource "aws_eip" "example" {
+  instance = aws_instance.example.id
+  domain   = "vpc"
+
+  tags = {
+    Name = "eip-example"
   }
 }
 ```
 
-### Modify Ansible Playbook
+### Example `terraform/outputs.tf`:
 
-Edit `ansible/group_vars/all.yml` to customize hardening parameters:
+```hcl
+output "ec2_public_ip" {
+  description = "The public IP of the AWS EC2 instance"
+  value       = aws_eip.example.public_ip
+}
+```
+
+After running `terraform apply`, export the outputs to a JSON file for use by Ansible:
+
+```bash
+cd terraform
+terraform output -json > ../ansible/vm_outputs.json
+```
+
+## Step 2: Generate Dynamic Inventory via Templating
+
+Using the Terraform outputs, a Jinja2 template generates an Ansible hosts file.
+
+### Example `ansible/inventories/inventory_template.j2`:
+
+```jinja2
+{% set vm_data = lookup('file', '../ansible/vm_outputs.json') | from_json %}
+[aws_ec2]
+{{ vm_data.ec2_public_ip.value }}
+```
+
+You can render this template using a Python script.
+
+### Example `scripts/generate_inventory.py`:
+
+```python
+#!/usr/bin/env python3
+import json
+from jinja2 import Environment, FileSystemLoader
+
+# Load the Terraform outputs
+with open('../ansible/vm_outputs.json') as f:
+    data = json.load(f)
+
+# Set up the Jinja2 environment for the inventories directory
+env = Environment(loader=FileSystemLoader('../ansible/inventories'))
+template = env.get_template('inventory_template.j2')
+
+# Render the dynamic inventory with Terraform data
+inventory_content = template.render(ec2_public_ip=data["ec2_public_ip"])
+
+# Write the generated inventory to the hosts file
+with open('../ansible/inventories/hosts', 'w') as f:
+    f.write(inventory_content)
+```
+
+Run the script to generate the `hosts` file:
+
+```bash
+cd scripts
+python3 generate_inventory.py
+```
+
+The generated `hosts` file (located in `ansible/inventories/hosts`) lists the AWS EC2 public IP under the `aws_ec2` group and is used by Ansible for targeting hosts.
+
+## Step 3: OS Hardening with Ansible
+
+After generating the updated inventory, use Ansible to perform OS hardening on your AWS EC2 instances.
+
+### Example `ansible/playbooks/os_hardening.yml`:
 
 ```yaml
 ---
-# SSH Configuration
-ssh_max_auth_tries: 3
-ssh_permit_root_login: false
-ssh_password_auth: false
+- name: OS Hardening on AWS EC2
+  hosts: aws_ec2
+  become: yes
+  tasks:
+    - name: Update system packages (Ubuntu/Debian)
+      apt:
+        update_cache: yes
+        upgrade: dist
+      when: ansible_os_family == "Debian"
 
-# Password Policy
-password_min_length: 14
-password_max_days: 90
-password_min_days: 1
-password_warn_days: 14
+    - name: Disable root SSH login
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^PermitRootLogin'
+        line: 'PermitRootLogin no'
+      notify: Restart SSH Service
 
-# Audit Configuration
-enable_auditd: true
-audit_rules_enabled: true
-
-# Firewall
-firewall_enabled: true
-firewall_default_policy_incoming: deny
-firewall_default_policy_outgoing: allow
+  handlers:
+    - name: Restart SSH Service
+      service:
+        name: ssh
+        state: restarted
 ```
 
-### Add Custom Roles
+## SSH Connection Details in Ansible
 
-Create new Ansible roles for additional hardening:
+Ansible connects to the AWS EC2 instance(s) over SSH using key-based authentication. Here's how this is set up securely:
+
+### 1. SSH Key Pair Generation and Distribution:
+
+#### Generate Your Key Pair Locally:
+Use the `ssh-keygen` utility on your local machine to generate your key pair.
 
 ```bash
-cd ansible/roles
-ansible-galaxy init my-custom-role
+ssh-keygen -t rsa -b 4096 -C "your_email@example.com"
 ```
 
-## Troubleshooting
+This creates a private key (e.g., `~/.ssh/id_rsa`) and a public key (e.g., `~/.ssh/id_rsa.pub`). **Never store the private key in your repository.**
 
-### Issue: Terraform Apply Fails with AWS Credential Error
+#### Distribute the Public Key:
+Use `ssh-copy-id` to copy your public key to the remote AWS EC2 instance. This method appends your public key to the `~/.ssh/authorized_keys` on the EC2 instance so that key-based login is permitted.
 
-**Solution:**
 ```bash
-# Verify AWS credentials are configured
-aws sts get-caller-identity
-
-# If not configured, run:
-aws configure
-
-# Or set environment variables:
-export AWS_ACCESS_KEY_ID="your-key-id"
-export AWS_SECRET_ACCESS_KEY="your-secret-key"
-export AWS_DEFAULT_REGION="us-east-1"
+ssh-copy-id -i ~/.ssh/id_rsa.pub ec2-user@<ec2_public_ip>
 ```
 
-### Issue: Ansible Cannot Connect to EC2 Instances
+This command ensures that the remote EC2 instance recognizes your public key without storing sensitive keys in GitHub.
 
-**Solution:**
+### 2. Using Secrets and Environment Variables:
+
+#### CI/CD Pipelines and Secrets:
+When automating deployments in your CI/CD pipeline, do not hard-code your private key. Instead, store it as a secret in your CI/CD system or use a secure secrets manager. At runtime, the CI/CD pipeline can inject the private key into the environment.
+
+#### SSH Agent:
+Alternatively, add your private key to an SSH agent on your management system. The agent holds the key in memory, preventing the need to reference the key file directly in your configuration.
+
 ```bash
-# Verify inventory is populated
-ansible-inventory -i inventory/aws_ec2.yml --list
-
-# Test connectivity
-ansible -i inventory/aws_ec2.yml all -m ping
-
-# Check SSH key permissions
-chmod 600 /path/to/key.pem
-
-# Verify security group allows SSH (port 22)
-aws ec2 describe-security-groups --group-ids sg-xxxxx
+eval "$(ssh-agent -s)"
+ssh-add ~/.ssh/id_rsa
 ```
 
-### Issue: Playbook Fails with Permission Denied
+### 3. Ansible Configuration Without Hard-Coded Keys:
 
-**Solution:**
-```bash
-# Run with sudo privileges
-ansible-playbook -i inventory/aws_ec2.yml playbook-os-hardening.yml -u ubuntu --become
+In the `ansible/ansible.cfg` file, avoid hardcoding the private key path if possible. If your environment supplies the key via an SSH agent or CI/CD secrets, simply specify the remote user. You may optionally reference a key file (ensuring that it's kept secure and not checked into GitHub) during local testing.
 
-# Or set in ansible.cfg:
-[privilege_escalation]
-become=True
-become_method=sudo
-become_user=root
+#### Example `ansible/ansible.cfg`:
+
+```ini
+[defaults]
+# Use the generated inventory file
+inventory = inventories/hosts
+remote_user = ec2-user
+
+# For local testing only; in production, rely on an SSH agent or secrets injection.
+private_key_file = ~/.ssh/my_aws_private_key.pem
+host_key_checking = False
+
+[ssh_connection]
+ssh_args = -o ControlMaster=auto -o ControlPersist=60s
 ```
 
-### Issue: Dynamic Inventory Not Working
+For production deployments, you can remove (or override) `private_key_file` if the SSH agent is properly configured.
 
-**Solution:**
-```bash
-# Ensure boto3 is installed
-pip install boto3 botocore
+With this setup, Ansible connects securely over SSH using the credentials installed on your AWS EC2 instance via `ssh-copy-id` and the secrets managed outside of your code repository.
 
-# Verify AWS credentials in environment
-aws ec2 describe-instances --region us-east-1
+## Running the Workflow
 
-# Check inventory plugin installation
-ansible-galaxy collection install amazon.aws
+1. **Provision AWS EC2 Instances with Terraform:**
 
-# Test inventory with verbose output
-ansible-inventory -i inventory/aws_ec2.yml --list -vvv
-```
+   ```bash
+   cd terraform
+   terraform init
+   terraform apply -auto-approve
+   ```
 
-## Project Structure Explained
+2. **Export Terraform Outputs:**
 
-### Terraform Directory
+   ```bash
+   terraform output -json > ../ansible/vm_outputs.json
+   ```
 
-```
-terraform/
-├── main.tf              # Core AWS resources (VPC, EC2, Security Groups)
-├── variables.tf         # Input variable definitions
-├── outputs.tf           # Output values (instance IPs, security group IDs)
-├── terraform.tfvars     # Variable values file
-└── .gitignore           # Ignore Terraform state files
-```
+3. **Generate the Ansible Inventory:**
 
-### Ansible Directory
+   ```bash
+   cd scripts
+   python3 generate_inventory.py
+   ```
 
-```
-ansible/
-├── playbook-os-hardening.yml    # Main hardening playbook
-├── inventory/                   # Inventory files (not recommended, use aws_ec2.yml)
-├── roles/                       # Reusable Ansible roles
-│   ├── ssh-hardening/
-│   ├── password-policy/
-│   ├── service-hardening/
-│   ├── firewall/
-│   └── audit-logging/
-├── group_vars/
-│   └── all.yml                 # Variables for all hosts
-├── host_vars/                  # Host-specific variables
-└── ansible.cfg                 # Ansible configuration
-```
+4. **(Optional) Wait for EC2 Readiness:**
+
+   Allow enough time (or use a playbook with the `wait_for` module) to ensure that the remote EC2 instances are accepting SSH connections.
+
+   ```bash
+   sleep 120  # Wait for 2 minutes for EC2 initialization
+   ```
+
+5. **Run the OS Hardening Playbook with Ansible:**
+
+   ```bash
+   cd ../ansible
+   ansible-playbook playbooks/os_hardening.yml -vvvv
+   ```
+
+Ansible will connect via SSH using your secure key-based authentication (with keys distributed by `ssh-copy-id` or managed via environment secrets) and apply the OS hardening tasks.
 
 ## Best Practices
 
-1. **State Management**: Keep Terraform state files in remote backend (S3 + DynamoDB)
-   ```hcl
-   terraform {
-     backend "s3" {
-       bucket         = "my-terraform-state"
-       key            = "prod/terraform.tfstate"
-       region         = "us-east-1"
-       dynamodb_table = "terraform-locks"
-     }
-   }
-   ```
+- **Secure Secrets:**  
+  Never commit private keys or sensitive configuration to version control. Use SSH agents, environment variable–based secrets, or CI/CD secrets management.
 
-2. **Idempotency**: Ansible playbooks are idempotent; run them multiple times safely
+- **Dynamic Inventory via Templating:**  
+  Automatically generate your hosts file from Terraform outputs to avoid stale data.
 
-3. **Testing**: Test playbooks in dev/staging before production deployment
+- **Idempotence:**  
+  Write your playbook tasks so that they can be re-run without causing unwanted changes.
 
-4. **Monitoring**: Enable CloudWatch monitoring and AWS Config for compliance
+- **Separation of Concerns:**  
+  Keep the infrastructure provisioning (Terraform) separate from configuration management (Ansible).
 
-5. **Backups**: Enable EBS snapshots for instance recovery
+- **Verbose Logging:**  
+  Use increased verbosity (`-vvvv`) during troubleshooting.
 
-6. **Documentation**: Maintain detailed documentation of all customizations
+- **Wait for EC2 Readiness:**  
+  Ensure that EC2 instances are fully booted and accepting SSH connections before running configuration tasks.
 
-## Security Considerations
+## Additional Resources
 
-- Never commit AWS credentials or SSH keys to version control
-- Use AWS IAM roles with least-privilege permissions
-- Enable MFA for AWS account access
-- Regularly update Terraform and Ansible versions
-- Review security group rules periodically
-- Enable AWS Config and CloudTrail for audit logging
-- Implement AWS Secrets Manager for sensitive data
+- **Terraform Documentation:**  
+  [Terraform by HashiCorp](https://www.terraform.io/docs)
 
-## Contributing
+- **AWS Provider for Terraform:**  
+  [AWS Provider Documentation](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)
 
-Contributions are welcome! Please follow these steps:
+- **Ansible Documentation:**  
+  [Ansible Docs](https://docs.ansible.com)
 
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/your-feature`
-3. Commit changes: `git commit -am 'Add new feature'`
-4. Push to branch: `git push origin feature/your-feature`
-5. Submit a pull request
+- **Jinja2 Templating:**  
+  [Jinja2 Documentation](https://jinja.palletsprojects.com)
 
-## License
+- **Ansible Vault:**  
+  [Ansible Vault Guide](https://docs.ansible.com/ansible/latest/user_guide/vault.html)
 
-This project is licensed under the MIT License. See the LICENSE file for details.
-
-## Support
-
-For issues, questions, or suggestions:
-- Open an issue on GitHub
-- Review existing documentation in the `docs/` folder
-- Check Ansible and Terraform official documentation
-
-## Related Resources
-
-- [Terraform AWS Provider Documentation](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)
-- [Ansible AWS Collection](https://docs.ansible.com/ansible/latest/collections/amazon/aws/index.html)
-- [CIS Benchmarks](https://www.cisecurity.org/cis-benchmarks/)
-- [AWS Security Best Practices](https://docs.aws.amazon.com/security/)
-- [Ansible Best Practices](https://docs.ansible.com/ansible/latest/user_guide/playbooks_best_practices.html)
+- **SSH Best Practices:**  
+  Read about secure SSH key management and using `ssh-copy-id` from man pages and online resources.
 
 ---
 
-**Last Updated:** November 2025  
-**Maintained By:** Your Organization  
-**Version:** 1.0.0
+This workflow demonstrates how to integrate AWS EC2 provisioning (via Terraform) with robust OS hardening (via Ansible) while ensuring secure SSH connectivity without exposing private keys in version control. With dynamic inventory templating and secrets managed outside the repository, you establish a scalable, secure automation pipeline.
+
+**Happy provisioning and hardening!**
